@@ -224,11 +224,17 @@ async function resolveLinux(options: CaptureOptions, base: Omit<CapturePlan, "vi
   return { plans: [{ plan: { ...base, video, audio }, label: "x11grab" }], geometry, warnings, windowCapture: source.kind === "window" };
 }
 
-async function resolveMac(options: CaptureOptions, base: Omit<CapturePlan, "video" | "audio">, sampler: PointerSampler, env: NodeJS.ProcessEnv): Promise<Resolved> {
+export async function resolveMac(
+  options: CaptureOptions,
+  base: Omit<CapturePlan, "video" | "audio">,
+  sampler: PointerSampler,
+  env: NodeJS.ProcessEnv = process.env,
+  run: Runner = realRunner,
+): Promise<Resolved> {
   const warnings: string[] = [];
   const source = parseSourceId(options.source);
   if (source.kind === "window") throw new Error("macOS capture records whole displays only; pick a display:N source");
-  const devices = await listAvfoundation(realRunner, env);
+  const devices = await listAvfoundation(run, env);
   const screens = devices ? avfoundationScreens(devices) : [];
   let device: string;
   if (screens.length > 0) {
@@ -243,9 +249,12 @@ async function resolveMac(options: CaptureOptions, base: Omit<CapturePlan, "vide
   if (options.microphone) {
     if (typeof options.microphone === "string") {
       const want = options.microphone.toLowerCase();
-      const match = devices?.audio.find((d) => d.name.toLowerCase() === want) ?? devices?.audio.find((d) => d.name.toLowerCase().includes(want));
+      const isIndex = /^\d+$/.test(options.microphone);
+      const match =
+        devices?.audio.find((d) => d.name.toLowerCase() === want) ??
+        (isIndex ? undefined : devices?.audio.find((d) => d.name.toLowerCase().includes(want)));
       if (match) audio = { backend: "avfoundation", device: String(match.index) };
-      else if (/^\d+$/.test(options.microphone)) audio = { backend: "avfoundation", device: options.microphone };
+      else if (isIndex) audio = { backend: "avfoundation", device: options.microphone };
       else {
         const names = devices?.audio.map((d) => `"${d.name}"`).join(", ") || "none listed";
         throw new Error(`no microphone named "${options.microphone}" (available: ${names})`);

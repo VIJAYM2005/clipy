@@ -2,7 +2,9 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { resolveMac } from "../src/capture.js";
 import type { Runner, RunResult } from "../src/proc.js";
+import type { PointerSampler } from "../src/sidecar.js";
 import { FAKE_FFMPEG } from "./fakeTools.js";
 import {
   avfoundationScreens,
@@ -310,5 +312,57 @@ describe("listMicrophones", () => {
     const noFfmpeg = { PATH: "" };
     expect(await listMicrophones("darwin", { env: noFfmpeg, run: fakeRunner({}) })).toEqual([]);
     expect(await listMicrophones("win32", { env: noFfmpeg, run: fakeRunner({}) })).toEqual([]);
+  });
+});
+
+const AVFOUNDATION_IPHONE = `[AVFoundation indev @ 0x7fb8a2c04a40] AVFoundation video devices:
+[AVFoundation indev @ 0x7fb8a2c04a40] [0] Capture screen 0
+[AVFoundation indev @ 0x7fb8a2c04a40] AVFoundation audio devices:
+[AVFoundation indev @ 0x7fb8a2c04a40] [0] iPhone 15 Microphone
+[AVFoundation indev @ 0x7fb8a2c04a40] [1] MacBook Pro Microphone
+: Input/output error
+`;
+
+const dummySampler: PointerSampler = {
+  screens: () => [{ name: "Capture screen 0", primary: true, x: 0, y: 0, width: 1920, height: 1080 }],
+  ready: Promise.resolve(),
+  stop: async () => ({ samples: [], warnings: [] }),
+};
+
+describe("macOS microphone resolution (resolveMac)", () => {
+  const base = { fps: 30, encoder: "h264_videotoolbox" as const, output: "/tmp/test.mp4" };
+  // Windows temp paths use backslashes; normalize so findExecutable accepts them.
+  const env = { ...process.env, CLIPY_FFMPEG: FAKE_FFMPEG.replaceAll("\\", "/") };
+  const runner = fakeRunner({ ffmpeg: { status: 1, stderr: AVFOUNDATION_IPHONE } });
+
+  const resolve = async (mic?: string | boolean) => {
+    const res = await resolveMac(
+      { source: "display:0", outPath: "/tmp/test.mp4", microphone: mic },
+      base,
+      dummySampler,
+      env,
+      runner
+    );
+    return res.plans[0].plan.audio;
+  };
+
+  it("resolves microphone '1' to device '1', not '0'", async () => {
+    expect(await resolve("1")).toEqual({ backend: "avfoundation", device: "1" });
+  });
+
+  it("resolves exact microphone name to device '1'", async () => {
+    expect(await resolve("MacBook Pro Microphone")).toEqual({ backend: "avfoundation", device: "1" });
+  });
+
+  it("resolves partial microphone name to device '1'", async () => {
+    expect(await resolve("macbook")).toEqual({ backend: "avfoundation", device: "1" });
+  });
+
+  it("passes through numeric index not in the list as device '7'", async () => {
+    expect(await resolve("7")).toEqual({ backend: "avfoundation", device: "7" });
+  });
+
+  it("throws when microphone name does not exist", async () => {
+    await expect(resolve("nonexistent")).rejects.toThrow(/no microphone named/);
   });
 });
